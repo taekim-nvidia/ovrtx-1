@@ -1,0 +1,121 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary cameraSettings = {
+            string boundCamera = "/World/Camera"
+        }
+    }
+    defaultPrim = "World"
+    endTimeCode = 100
+    metersPerUnit = 1.0
+    startTimeCode = 0
+    timeCodesPerSecond = 60
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.1, 1000)
+        float focalLength = 50
+        float focusDistance = 5
+        float horizontalAperture = 36
+        float verticalAperture = 24
+        double3 xformOp:translate = (0, 1, 5)
+        float3 xformOp:rotateXYZ = (0, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+
+    def Sphere "NearSphere" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+        color3f[] primvars:displayColor = [(0.8, 0.2, 0.2)]
+        double radius = 0.5
+        double3 xformOp:translate = (-1, 1, 2)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Sphere "FarSphere" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+        color3f[] primvars:displayColor = [(0.2, 0.2, 0.8)]
+        double radius = 0.5
+        double3 xformOp:translate = (1, 1, -2)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Mesh "GroundPlane" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-10, 0, -10), (10, 0, 10)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (
+            interpolation = "faceVarying"
+        )
+        point3f[] points = [(-10, 0, -10), (10, 0, -10), (10, 0, 10), (-10, 0, 10)]
+        color3f[] primvars:displayColor = [(0.5, 0.5, 0.5)]
+    }
+
+    def DistantLight "Sun" (
+        prepend apiSchemas = ["ShapingAPI"]
+    )
+    {
+        float angle = 0.53
+        color3f color = (1, 1, 1)
+        float intensity = 3000
+        float3 xformOp:rotateXYZ = (-45, 45, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+}
+
+def Scope "Render"
+{
+    def "HydraTextures"
+    {
+        def RenderProduct "DepthCamera" (
+            hide_in_stage_window = true
+        )
+        {
+            rel camera = </World/Camera>
+            token omni:rtx:background:source:type = "sky"
+            token[] omni:rtx:waitForEvents = ["AllLoadingFinished", "OnlyOnFirstRequest"]
+            rel orderedVars = [
+                </Render/Vars/LdrColor>,
+                </Render/Vars/depth>,
+            ]
+            uniform int2 resolution = (640, 480)
+        }
+    }
+
+    def RenderSettings "RenderSettings"
+    {
+        rel products = [
+            </Render/HydraTextures/DepthCamera>,
+        ]
+    }
+
+    def "Vars"
+    {
+        def RenderVar "LdrColor" (
+            hide_in_stage_window = true
+        )
+        {
+            uniform string sourceName = "LdrColor"
+        }
+
+        def RenderVar "depth" (
+            hide_in_stage_window = true
+        )
+        {
+            custom string dataType = "float"
+            uniform string sourceName = "depth"
+        }
+    }
+}

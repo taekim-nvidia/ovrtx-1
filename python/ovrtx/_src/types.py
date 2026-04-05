@@ -374,6 +374,100 @@ class RenderVarOutput(Generic[T]):
             self._tensor = None
             self._map_handle = None
 
+    def to_dlpack(self, device: Device = Device.CUDA, sync_stream: Optional[int] = None) -> Any:
+        """Export render variable as a DLPack capsule for zero-copy interop.
+
+        This method provides direct DLPack access for frameworks like PyTorch, JAX,
+        and other DLPack-compatible libraries. The returned capsule can be passed
+        to ``torch.from_dlpack()``, ``jax.dlpack.from_dlpack()``, etc.
+
+        Args:
+            device: Target device (Device.CPU or Device.CUDA). Default is CUDA
+                for GPU zero-copy access.
+            sync_stream: CUDA stream handle for render completion sync. The provided
+                stream will wait for render to complete before any subsequent work
+                executes. Default: 1 for CUDA (default stream), 0 for CPU.
+
+        Returns:
+            DLPack capsule (PyCapsule) that can be consumed by DLPack-compatible
+            frameworks via their ``from_dlpack()`` functions.
+
+        Raises:
+            RuntimeError: If mapping fails or render var is already mapped.
+
+        Example:
+            ```python
+            # PyTorch integration
+            import torch
+            depth_tensor = torch.from_dlpack(frame.render_vars["depth"].to_dlpack())
+
+            # Direct access for depth AOV (float32, meters)
+            depth = frame.render_vars["depth"]
+            gpu_tensor = torch.from_dlpack(depth.to_dlpack(device=Device.CUDA))
+            # depth values: 0 = no hit, positive = distance in meters
+            ```
+
+        Note:
+            The capsule maintains a reference to the underlying buffer. The buffer
+            remains valid until the consuming framework releases the capsule.
+            For explicit cleanup, call ``release()`` after the consumer is done.
+        """
+        # Map if not already mapped
+        if self._tensor is None:
+            self._tensor, self._map_handle = self._renderer._map_output(
+                self.handle, device_type=device, sync_stream=sync_stream
+            )
+
+        # Create managed tensor that tracks cleanup
+        def _cleanup_callback(ctx: Any) -> None:
+            # Release mapping when DLPack consumer is done
+            if ctx._map_handle is not None:
+                ctx._renderer._unmap_output(ctx._map_handle)
+                ctx._tensor = None
+                ctx._map_handle = None
+
+        managed = ManagedDLTensor(
+            dl_tensor=self._tensor,
+            manager_ctx=self,
+            deleter_callback=_cleanup_callback,
+            readonly=True,
+        )
+
+        # Return DLPack capsule
+        return managed.__dlpack__()
+
+    def __dlpack__(
+        self,
+        *,
+        stream: Optional[int] = None,
+        max_version: Optional[tuple[int, int]] = None,
+        dl_device: Optional[tuple[int, int]] = None,
+        copy: Optional[bool] = None,
+    ) -> Any:
+        """DLPack protocol support for direct framework interop.
+
+        Allows ``torch.from_dlpack(render_var)`` and similar patterns.
+        Maps to CUDA by default for GPU zero-copy access.
+
+        Args:
+            stream: CUDA stream hint from consumer (accepted but sync handled internally).
+            max_version: Maximum DLPack version supported by consumer.
+            dl_device: Target device (not supported, must match tensor device).
+            copy: Whether to copy data (not supported, must be None or False).
+
+        Returns:
+            DLPack capsule for tensor exchange.
+        """
+        return self.to_dlpack(device=Device.CUDA, sync_stream=stream if stream and stream > 0 else None)
+
+    def __dlpack_device__(self) -> tuple[int, int]:
+        """Return (device_type, device_id) for DLPack protocol.
+
+        Returns CUDA device by default since depth AOV is GPU-resident.
+        """
+        # DLDeviceType.kDLCUDA = 2, device_id = 0
+        return (2, 0)
+
     def __repr__(self) -> str:
         status = "mapped" if self._tensor else "unmapped"
         return f"RenderVarOutput(name='{self.name}', {status})"

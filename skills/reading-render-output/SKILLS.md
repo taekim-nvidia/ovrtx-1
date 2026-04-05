@@ -74,6 +74,22 @@ Device types (Python: `from ovrtx import Device`):
 Common render vars:
 - `LdrColor` -- RGBA uint8, sRGB color space
 - `HdrColor` -- RGBA float16, linear color space
+- `depth` -- float32, distance in meters (0 = no hit, positive = distance)
+
+## DLPack Direct Access (Python)
+
+For zero-copy interop with PyTorch, JAX, and other DLPack frameworks:
+
+```python
+# Direct DLPack capsule export
+depth_capsule = frame.render_vars["depth"].to_dlpack(device=Device.CUDA)
+depth_tensor = torch.from_dlpack(depth_capsule)
+
+# Or use DLPack protocol directly
+depth_tensor = torch.from_dlpack(frame.render_vars["depth"])
+```
+
+> **Source:** `tests/test_ovrtx.py` snippet `depth-dlpack-tests`
 
 ## Common Pitfalls
 

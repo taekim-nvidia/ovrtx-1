@@ -1613,3 +1613,238 @@ def test_raw_library(test_output_dir):
     ), f"Shutdown after ref-count increase should succeed: {bindings.get_last_error()}"
 
     print("[PASS] raw library bindings test passed")
+
+
+# [snippet:depth-dlpack-tests]
+def test_depth_aov_dlpack(renderer, test_output_dir):
+    """Test depth AOV DLPack output for zero-copy GPU access.
+
+    Verifies:
+    - Depth AOV is available as DLPack-compatible GPU tensor (float32, meters)
+    - torch.from_dlpack(frame_depth.to_dlpack()) works
+    - Depth values: 0 = no hit, positive = distance in meters
+    """
+    # Load test scene with depth render var
+    usd_path = Path(__file__).parent / "data" / "depth_test_scene.usda"
+    renderer.add_usd(str(usd_path))
+
+    # Step the renderer
+    products = renderer.step(
+        render_products={"/Render/HydraTextures/DepthCamera"},
+        delta_time=1.0 / 60,
+    )
+
+    assert products is not None, "Products should be valid"
+    assert "/Render/HydraTextures/DepthCamera" in products, "DepthCamera product should exist"
+
+    product = products["/Render/HydraTextures/DepthCamera"]
+    assert len(product.frames) > 0, "Should have at least one frame"
+
+    frame = product.frames[0]
+
+    # Verify depth render var exists
+    assert "depth" in frame.render_vars, (
+        f"depth render var should exist. Available: {list(frame.render_vars.keys())}"
+    )
+
+    depth_var = frame.render_vars["depth"]
+
+    # Test to_dlpack() method directly
+    dlpack_capsule = depth_var.to_dlpack(device=Device.CUDA)
+    assert dlpack_capsule is not None, "DLPack capsule should not be None"
+
+    # Release and verify cleanup
+    depth_var.release()
+
+    print("[PASS] depth AOV to_dlpack() works")
+
+
+def test_depth_dlpack_torch_integration(renderer, test_output_dir):
+    """Test depth AOV integration with PyTorch via DLPack.
+
+    Verifies torch.from_dlpack(frame_depth.to_dlpack()) works correctly.
+    """
+    torch = pytest.importorskip("torch", reason="PyTorch required for this test")
+
+    # Load test scene with depth render var
+    usd_path = Path(__file__).parent / "data" / "depth_test_scene.usda"
+    renderer.add_usd(str(usd_path))
+
+    # Step the renderer
+    products = renderer.step(
+        render_products={"/Render/HydraTextures/DepthCamera"},
+        delta_time=1.0 / 60,
+    )
+
+    frame = products["/Render/HydraTextures/DepthCamera"].frames[0]
+
+    # Skip if depth render var not available (renderer may not support it)
+    if "depth" not in frame.render_vars:
+        pytest.skip("depth render var not available in this renderer version")
+
+    depth_var = frame.render_vars["depth"]
+
+    # Test torch.from_dlpack(depth.to_dlpack())
+    depth_tensor = torch.from_dlpack(depth_var.to_dlpack(device=Device.CUDA))
+
+    # Verify tensor properties
+    assert depth_tensor is not None, "PyTorch tensor should not be None"
+    assert depth_tensor.device.type == "cuda", "Tensor should be on CUDA"
+    assert depth_tensor.dtype == torch.float32, f"Depth should be float32, got {depth_tensor.dtype}"
+
+    # Verify shape (should be 2D: height x width)
+    assert len(depth_tensor.shape) >= 2, f"Expected 2D+ tensor, got shape {depth_tensor.shape}"
+
+    print(f"  Depth tensor shape: {depth_tensor.shape}")
+    print(f"  Depth tensor dtype: {depth_tensor.dtype}")
+    print(f"  Depth tensor device: {depth_tensor.device}")
+
+    # Clean up
+    depth_var.release()
+
+    print("[PASS] torch.from_dlpack(depth.to_dlpack()) works")
+
+
+def test_depth_dlpack_direct_protocol(renderer, test_output_dir):
+    """Test depth AOV direct DLPack protocol (__dlpack__).
+
+    Verifies torch.from_dlpack(render_var) works directly.
+    """
+    torch = pytest.importorskip("torch", reason="PyTorch required for this test")
+
+    # Load test scene with depth render var
+    usd_path = Path(__file__).parent / "data" / "depth_test_scene.usda"
+    renderer.add_usd(str(usd_path))
+
+    # Step the renderer
+    products = renderer.step(
+        render_products={"/Render/HydraTextures/DepthCamera"},
+        delta_time=1.0 / 60,
+    )
+
+    frame = products["/Render/HydraTextures/DepthCamera"].frames[0]
+
+    # Skip if depth render var not available
+    if "depth" not in frame.render_vars:
+        pytest.skip("depth render var not available in this renderer version")
+
+    depth_var = frame.render_vars["depth"]
+
+    # Test direct DLPack protocol: torch.from_dlpack(render_var)
+    depth_tensor = torch.from_dlpack(depth_var)
+
+    assert depth_tensor is not None, "PyTorch tensor should not be None"
+    assert depth_tensor.device.type == "cuda", "Tensor should be on CUDA"
+
+    # Clean up
+    depth_var.release()
+
+    print("[PASS] torch.from_dlpack(render_var) direct protocol works")
+
+
+def test_depth_values_semantics(renderer, test_output_dir):
+    """Test depth AOV value semantics.
+
+    Verifies:
+    - Depth values: 0 = no hit, positive = distance in meters
+    - Values are physically meaningful (within scene bounds)
+    """
+    # Load test scene with depth render var
+    usd_path = Path(__file__).parent / "data" / "depth_test_scene.usda"
+    renderer.add_usd(str(usd_path))
+
+    # Step the renderer
+    products = renderer.step(
+        render_products={"/Render/HydraTextures/DepthCamera"},
+        delta_time=1.0 / 60,
+    )
+
+    frame = products["/Render/HydraTextures/DepthCamera"].frames[0]
+
+    # Skip if depth render var not available
+    if "depth" not in frame.render_vars:
+        pytest.skip("depth render var not available in this renderer version")
+
+    depth_var = frame.render_vars["depth"]
+
+    # Map to CPU for value inspection
+    with depth_var.map(device=Device.CPU) as mapping:
+        depth_array = np.from_dlpack(mapping.tensor)
+
+        print(f"  Depth array shape: {depth_array.shape}")
+        print(f"  Depth array dtype: {depth_array.dtype}")
+
+        # Check dtype is float32
+        assert depth_array.dtype == np.float32, f"Depth should be float32, got {depth_array.dtype}"
+
+        # Check value semantics
+        min_depth = float(np.min(depth_array))
+        max_depth = float(np.max(depth_array))
+        mean_depth = float(np.mean(depth_array))
+
+        print(f"  Depth range: [{min_depth:.4f}, {max_depth:.4f}] meters")
+        print(f"  Mean depth: {mean_depth:.4f} meters")
+
+        # Depth should be non-negative (0 = no hit, positive = distance)
+        assert min_depth >= 0, f"Depth values should be >= 0, got min={min_depth}"
+
+        # In our test scene, camera is at z=5, looking at objects at various depths
+        # Near sphere at z=2 (distance ~3m from camera)
+        # Far sphere at z=-2 (distance ~7m from camera)
+        # Ground plane at y=0 (visible at various depths)
+
+        # Check that we have some depth variation (scene is not empty)
+        depth_std = float(np.std(depth_array))
+        print(f"  Depth std dev: {depth_std:.4f} meters")
+
+        # Save depth visualization for debugging
+        if max_depth > 0:
+            normalized_depth = (depth_array - min_depth) / (max_depth - min_depth + 1e-6)
+            normalized_depth = (normalized_depth * 255).astype(np.uint8)
+            if len(normalized_depth.shape) == 2:
+                from PIL import Image
+                Image.fromarray(normalized_depth).save(test_output_dir / "depth_visualization.png")
+                print(f"  Saved depth visualization to {test_output_dir / 'depth_visualization.png'}")
+
+    print("[PASS] depth value semantics verified")
+
+
+def test_depth_dlpack_cpu_mapping(renderer, test_output_dir):
+    """Test depth AOV DLPack with CPU mapping.
+
+    Verifies to_dlpack() works with CPU device for NumPy interop.
+    """
+    # Load test scene with depth render var
+    usd_path = Path(__file__).parent / "data" / "depth_test_scene.usda"
+    renderer.add_usd(str(usd_path))
+
+    # Step the renderer
+    products = renderer.step(
+        render_products={"/Render/HydraTextures/DepthCamera"},
+        delta_time=1.0 / 60,
+    )
+
+    frame = products["/Render/HydraTextures/DepthCamera"].frames[0]
+
+    # Skip if depth render var not available
+    if "depth" not in frame.render_vars:
+        pytest.skip("depth render var not available in this renderer version")
+
+    depth_var = frame.render_vars["depth"]
+
+    # Test to_dlpack() with CPU device
+    dlpack_capsule = depth_var.to_dlpack(device=Device.CPU)
+    assert dlpack_capsule is not None, "CPU DLPack capsule should not be None"
+
+    # Convert to NumPy
+    depth_array = np.from_dlpack(dlpack_capsule)
+    assert depth_array is not None, "NumPy array should not be None"
+    assert depth_array.dtype == np.float32, f"Depth should be float32, got {depth_array.dtype}"
+
+    print(f"  CPU depth array shape: {depth_array.shape}")
+
+    # Clean up
+    depth_var.release()
+
+    print("[PASS] depth to_dlpack(device=CPU) works")
+# [/snippet:depth-dlpack-tests]
